@@ -5,8 +5,7 @@ $ErrorActionPreference = 'Stop'
 # ---------- Constants ----------
 $NetbirdRepo         = 'netbirdio/netbird'
 $NetbirdDefaultExe   = 'C:\Program Files\Netbird\netbird.exe'
-$ElevationLog        = Join-Path $env:ProgramData 'netbird-update.log'
-$ElevationTimeoutMin = 5
+$ElevationTimeoutMin = 15
 
 # ---------- Privilege / session helpers ----------
 function Test-Admin {
@@ -96,19 +95,31 @@ function Get-NetbirdCurrentVersion {
 
 # ---------- Elevation (only when not already admin) ----------
 if (-not (Test-Admin)) {
-    $self   = $PSCommandPath
-    $log    = $ElevationLog
+    # A fresh name per run so a stale OK from an earlier run can never be mistaken for this one.
+    $runId  = [guid]::NewGuid().ToString('N')
+    $log    = Join-Path $env:ProgramData "netbird-update-$runId.log"
     $marker = "$log.done"
-    Remove-Item $log, $marker -ErrorAction SilentlyContinue
+    # Single quotes inside the payload's single-quoted strings must be doubled.
+    $qSelf   = $PSCommandPath -replace "'", "''"
+    $qLog    = $log -replace "'", "''"
+    $qMarker = $marker -replace "'", "''"
 
     # Pack the elevated-side logic as a base64 -EncodedCommand payload.
     # Avoids a temp wrapper file and its cleanup/leak edge cases.
+    # The marker carries the outcome: an error thrown in the elevated child never reaches the
+    # parent's exit code, so the child records OK/FAIL (and the error text in the log) itself.
     $payload = @"
 `$ErrorActionPreference = 'Stop'
+`$result = 'FAIL'
 try {
-    & '$self' *> '$log'
+    & '$qSelf' *> '$qLog'
+    `$result = 'OK'
+} catch {
+    `$_ | Out-String | Out-File -FilePath '$qLog' -Append -Encoding Unicode
 } finally {
-    'DONE' | Out-File -FilePath '$marker' -Encoding ascii
+    # Write then rename so the parent never reads a half-written marker.
+    `$result | Out-File -FilePath '$qMarker.tmp' -Encoding ascii
+    Move-Item -Force -LiteralPath '$qMarker.tmp' -Destination '$qMarker'
 }
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payload))
@@ -125,22 +136,37 @@ try {
         Write-Host 'You are an admin but this session is not elevated. Triggering UAC consent...'
         try {
             Start-Process -FilePath $psExe -Verb RunAs -WindowStyle Hidden `
-                          -ArgumentList "-NoProfile -EncodedCommand $encoded"
+                          -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
         } catch {
             throw "UAC consent was denied or failed: $_"
         }
     } else {
         if (-not $AdminUser) { $AdminUser = Find-AdminUser }
         Write-Host "Elevating via $AdminUser. runas will prompt for that account's password..."
-        & runas.exe "/user:$AdminUser" "`"$psExe`" -NoProfile -EncodedCommand $encoded"
+        & runas.exe "/user:$AdminUser" "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "runas failed (exit code $LASTEXITCODE)."
+            exit 1
+        }
     }
 
     $deadline = (Get-Date).AddMinutes($ElevationTimeoutMin)
     while (-not (Test-Path $marker) -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 300
     }
+    $finished = Test-Path $marker
     if (Test-Path $log) { Get-Content $log }
+    if (-not $finished) {
+        # The elevated child may still be running, so leave its log and marker alone.
+        Write-Host "Elevated update did not finish within $ElevationTimeoutMin minutes (UAC/password prompt not answered, or the update is still running). Check the Netbird service state and $log before retrying."
+        exit 1
+    }
+    $outcome = (Get-Content $marker -ErrorAction SilentlyContinue | Select-Object -First 1)
     Remove-Item $log, $marker -ErrorAction SilentlyContinue
+    if ($outcome -ne 'OK') {
+        Write-Host 'Elevated update failed (see output above).'
+        exit 1
+    }
     return
 }
 
@@ -159,8 +185,29 @@ if ($current -eq $ver) { Write-Host 'up to date'; return }
 $url  = "https://github.com/$NetbirdRepo/releases/download/$latestTag/netbird_installer_${ver}_windows_${arch}.exe"
 $dest = Join-Path $env:TEMP "netbird_installer_${ver}.exe"
 
-Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
-Start-Process -FilePath $dest -ArgumentList '/S' -Wait
-Remove-Item $dest -Force
+try {
+    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
 
-Write-Host "installed $(Get-NetbirdCurrentVersion)"
+    # Installer is Authenticode-signed by NetBird GmbH; refuse anything that does not validate.
+    $sig = Get-AuthenticodeSignature -FilePath $dest
+    if ($sig.Status -ne 'Valid') {
+        throw "Installer signature is not valid (status: $($sig.Status)); aborting before install."
+    }
+    if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch '(^|,\s*)O=NetBird GmbH(\s*,|$)' -or
+        $sig.SignerCertificate.Subject -notmatch '(^|,\s*)CN=NetBird GmbH(\s*,|$)') {
+        throw "Installer is not signed by NetBird GmbH (signer: $($sig.SignerCertificate.Subject)); aborting before install."
+    }
+
+    $proc = Start-Process -FilePath $dest -ArgumentList '/S' -Wait -PassThru
+    if ($proc.ExitCode -ne 0) {
+        throw "Installer exited with code $($proc.ExitCode)."
+    }
+} finally {
+    Remove-Item $dest -Force -ErrorAction SilentlyContinue
+}
+
+$installed = Get-NetbirdCurrentVersion
+if ($installed -ne $ver) {
+    throw "Installed version is '$installed', expected '$ver'."
+}
+Write-Host "installed $installed"
