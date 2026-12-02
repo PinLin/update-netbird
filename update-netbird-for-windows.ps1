@@ -1,6 +1,8 @@
 ﻿#Requires -Version 5.1
-param([string]$AdminUser)
+# Usage: update-netbird-for-windows.ps1 [version] [-AdminUser DOMAIN\user]
+param([string]$Version, [string]$AdminUser)
 $ErrorActionPreference = 'Stop'
+$ProgressPreference    = 'SilentlyContinue'
 
 # ---------- Constants ----------
 $NetbirdRepo         = 'netbirdio/netbird'
@@ -50,15 +52,9 @@ function Find-AdminUser {
 
     if ($candidates.Count -eq 0) {
         if ($members | Where-Object { $_.Name -ieq $current }) {
-            throw @"
-Current user $current is already a member of Administrators, but this session is not elevated.
-runas cannot elevate self. Options:
-  - Run from an already-elevated PowerShell (Run as administrator)
-  - Run via SSH (OpenSSH gives Administrators members a full token by default)
-  - Pre-register a scheduled task with highest privileges and trigger it from here
-"@
+            throw "$current is an admin but this session is not elevated; run from an elevated shell or ssh"
         }
-        throw 'No usable admin account found. Pass -AdminUser <DOMAIN\user> explicitly.'
+        throw 'no usable admin account, pass -AdminUser'
     }
     if ($candidates.Count -eq 1) { return $candidates[0] }
 
@@ -76,7 +72,7 @@ function Get-NetbirdArch {
         'AMD64' { 'amd64' }
         'ARM64' { 'arm64' }
         'x86'   { '386'   }
-        default { throw "Unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }
+        default { throw "unsupported arch $env:PROCESSOR_ARCHITECTURE" }
     }
 }
 
@@ -93,6 +89,20 @@ function Get-NetbirdCurrentVersion {
     return ((& $exe version 2>$null) | Out-String).Trim()
 }
 
+# ---------- Main ----------
+try {
+
+$ver = if ($Version) { $Version.TrimStart('v') } else {
+    try { (Invoke-RestMethod "https://api.github.com/repos/$NetbirdRepo/releases/latest").tag_name.TrimStart('v') }
+    catch { throw 'cannot get latest version' }
+}
+if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "bad version: $ver" }
+
+$current = Get-NetbirdCurrentVersion
+$have    = if ($current) { $current } else { 'none' }
+if ($current -eq $ver) { Write-Host "netbird $have is up to date"; return }
+if (-not $env:NBUP_ELEVATED) { Write-Host "netbird $have -> $ver" }
+
 # ---------- Elevation (only when not already admin) ----------
 if (-not (Test-Admin)) {
     # A fresh name per run so a stale OK from an earlier run can never be mistaken for this one.
@@ -103,6 +113,7 @@ if (-not (Test-Admin)) {
     $qSelf   = $PSCommandPath -replace "'", "''"
     $qLog    = $log -replace "'", "''"
     $qMarker = $marker -replace "'", "''"
+    $qVer    = $ver -replace "'", "''"
 
     # Pack the elevated-side logic as a base64 -EncodedCommand payload.
     # Avoids a temp wrapper file and its cleanup/leak edge cases.
@@ -110,12 +121,14 @@ if (-not (Test-Admin)) {
     # parent's exit code, so the child records OK/FAIL (and the error text in the log) itself.
     $payload = @"
 `$ErrorActionPreference = 'Stop'
+`$env:NBUP_ELEVATED = '1'
 `$result = 'FAIL'
 try {
-    & '$qSelf' *> '$qLog'
-    `$result = 'OK'
+    `$global:LASTEXITCODE = 0
+    & '$qSelf' -Version '$qVer' *> '$qLog'
+    if (`$LASTEXITCODE -eq 0) { `$result = 'OK' }
 } catch {
-    `$_ | Out-String | Out-File -FilePath '$qLog' -Append -Encoding Unicode
+    "error: `$(`$_.Exception.Message)" | Out-File -FilePath '$qLog' -Append -Encoding Unicode
 } finally {
     # Write then rename so the parent never reads a half-written marker.
     `$result | Out-File -FilePath '$qMarker.tmp' -Encoding ascii
@@ -133,20 +146,19 @@ try {
     $useUac = (-not $AdminUser) -and (-not (Test-SshSession)) -and (Test-CurrentUserInAdmins)
 
     if ($useUac) {
-        Write-Host 'You are an admin but this session is not elevated. Triggering UAC consent...'
+        Write-Host 'elevating (UAC)'
         try {
             Start-Process -FilePath $psExe -Verb RunAs -WindowStyle Hidden `
                           -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
         } catch {
-            throw "UAC consent was denied or failed: $_"
+            throw "UAC denied or failed: $($_.Exception.Message)"
         }
     } else {
         if (-not $AdminUser) { $AdminUser = Find-AdminUser }
-        Write-Host "Elevating via $AdminUser. runas will prompt for that account's password..."
+        Write-Host "elevating via $AdminUser"
         & runas.exe "/user:$AdminUser" "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "runas failed (exit code $LASTEXITCODE)."
-            exit 1
+            throw "runas failed (exit $LASTEXITCODE)"
         }
     }
 
@@ -158,49 +170,36 @@ try {
     if (Test-Path $log) { Get-Content $log }
     if (-not $finished) {
         # The elevated child may still be running, so leave its log and marker alone.
-        Write-Host "Elevated update did not finish within $ElevationTimeoutMin minutes (UAC/password prompt not answered, or the update is still running). Check the Netbird service state and $log before retrying."
-        exit 1
+        throw "timed out after $ElevationTimeoutMin min, job may still run, see $log"
     }
     $outcome = (Get-Content $marker -ErrorAction SilentlyContinue | Select-Object -First 1)
     Remove-Item $log, $marker -ErrorAction SilentlyContinue
-    if ($outcome -ne 'OK') {
-        Write-Host 'Elevated update failed (see output above).'
-        exit 1
-    }
+    if ($outcome -ne 'OK') { exit 1 }
     return
 }
 
-# ---------- Main: running elevated, update Netbird ----------
-$arch      = Get-NetbirdArch
-$latestTag = (Invoke-RestMethod "https://api.github.com/repos/$NetbirdRepo/releases/latest").tag_name
-$ver       = $latestTag.TrimStart('v')
-
-$current        = Get-NetbirdCurrentVersion
-$currentDisplay = if ($current) { $current } else { 'not installed' }
-
-Write-Host "current = $currentDisplay"
-Write-Host "latest  = $ver"
-if ($current -eq $ver) { Write-Host 'up to date'; return }
-
-$url  = "https://github.com/$NetbirdRepo/releases/download/$latestTag/netbird_installer_${ver}_windows_${arch}.exe"
+# ---------- Running elevated: install ----------
+$arch = Get-NetbirdArch
+$url  = "https://github.com/$NetbirdRepo/releases/download/v$ver/netbird_installer_${ver}_windows_${arch}.exe"
 $dest = Join-Path $env:TEMP "netbird_installer_${ver}.exe"
 
 try {
-    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+    try { Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing } catch { throw "download failed: $url" }
 
     # Installer is Authenticode-signed by NetBird GmbH; refuse anything that does not validate.
     $sig = Get-AuthenticodeSignature -FilePath $dest
     if ($sig.Status -ne 'Valid') {
-        throw "Installer signature is not valid (status: $($sig.Status)); aborting before install."
+        throw "signature is $($sig.Status)"
     }
     if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch '(^|,\s*)O=NetBird GmbH(\s*,|$)' -or
         $sig.SignerCertificate.Subject -notmatch '(^|,\s*)CN=NetBird GmbH(\s*,|$)') {
-        throw "Installer is not signed by NetBird GmbH (signer: $($sig.SignerCertificate.Subject)); aborting before install."
+        throw "not signed by NetBird GmbH ($($sig.SignerCertificate.Subject))"
     }
+    Write-Host 'verified signature'
 
     $proc = Start-Process -FilePath $dest -ArgumentList '/S' -Wait -PassThru
     if ($proc.ExitCode -ne 0) {
-        throw "Installer exited with code $($proc.ExitCode)."
+        throw "installer exit code $($proc.ExitCode)"
     }
 } finally {
     Remove-Item $dest -Force -ErrorAction SilentlyContinue
@@ -208,6 +207,11 @@ try {
 
 $installed = Get-NetbirdCurrentVersion
 if ($installed -ne $ver) {
-    throw "Installed version is '$installed', expected '$ver'."
+    throw "version is $(if ($installed) { $installed } else { 'unknown' }), want $ver"
 }
-Write-Host "installed $installed"
+Write-Host "done: netbird $installed"
+
+} catch {
+    Write-Host "error: $($_.Exception.Message)"
+    exit 1
+}
