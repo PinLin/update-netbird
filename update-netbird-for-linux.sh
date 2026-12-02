@@ -1,13 +1,14 @@
 #!/bin/sh
 # 升級 Linux（systemd）上以二進位安裝的 NetBird client（/usr/local/bin/netbird）。
 # 順序：先在前景檢查、下載並驗證；之後的停服務、換檔、啟動、驗證交給脫離終端的子行程，
-# 任一步失敗就把舊檔換回去並重啟。需 root 執行：sudo ./update-netbird-for-linux.sh [版本]
+# 任一步失敗就把舊檔換回去並重啟。需要換檔時才以 sudo 取得 root；不帶版本即升到最新版。
 set -eu
 BIN=${NB_BIN:-/usr/local/bin/netbird}
 LOG=${NB_UPDATE_LOG:-/var/log/netbird-update.log}
 RC="$LOG.rc"
 for D in /run /var/lock; do [ -d "$D" ] && break; done
 LOCK=${NB_UPDATE_LOCK:-$D/netbird-update.lock}
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 
 setrc() { echo "$1" >"$RC.tmp" && mv -f "$RC.tmp" "$RC"; } # 先寫暫存再 mv，父行程才不會讀到空檔
 
@@ -67,7 +68,39 @@ swap_phase() {
 
 if [ "${NBUP_PHASE:-}" = swap ]; then swap_phase; fi
 
-[ "$(id -u)" -eq 0 ] || { echo "請用 sudo 執行：sudo $0 [版本]"; exit 1; }
+case $(uname -m) in
+  x86_64)        ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  i386|i686)     ARCH=386 ;;
+  armv6l|armv7l) ARCH=armv6 ;; # 官方只發 armv6 版，armv7 可直接執行
+  *) echo "不支援的架構：$(uname -m)"; exit 1 ;;
+esac
+
+[ -x "$BIN" ] || { echo "找不到 ${BIN}，這支腳本只處理二進位安裝"; exit 1; }
+# 套件管理工具裝的 netbird 若被這支腳本換掉，下次 apt/dnf 更新會互相打架
+OTHER=$(command -v netbird 2>/dev/null || true)
+if [ -e /usr/bin/netbird ] || { [ -n "$OTHER" ] && [ "$OTHER" != "$BIN" ]; }; then
+  echo "看起來是套件管理工具安裝（${OTHER:-/usr/bin/netbird}），請用它更新"
+  exit 1
+fi
+command -v sha256sum >/dev/null 2>&1 || { echo "找不到 sha256sum，無法驗證下載檔"; exit 1; }
+
+WANT=${1:-}
+WANT=${WANT#v}
+if [ -z "$WANT" ]; then
+  WANT=$(curl -fsSL https://api.github.com/repos/netbirdio/netbird/releases/latest 2>/dev/null \
+    | grep -Eo '"tag_name": *"v[0-9]+\.[0-9]+\.[0-9]+"' | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+fi
+[ -n "$WANT" ] || { echo "取不到最新版號"; exit 1; }
+HAVE=$("$BIN" version 2>/dev/null) || HAVE=unknown
+if [ "$WANT" = "$HAVE" ]; then echo "已是 $HAVE"; exit 0; fi
+[ -n "${NBUP_ELEVATED:-}" ] || echo "$HAVE -> $WANT"
+
+# 要換檔才需要 root；已是最新版就不必輸入密碼
+if [ "$(id -u)" -ne 0 ]; then
+  command -v sudo >/dev/null 2>&1 || { echo "需要 root 權限，但找不到 sudo"; exit 1; }
+  exec sudo env NBUP_ELEVATED=1 NB_BIN="$BIN" NB_UPDATE_LOG="$LOG" NB_UPDATE_LOCK="$LOCK" sh "$SELF" "$WANT"
+fi
 
 # 鎖的持有者行程已不在就視為殘留；pid 檔還沒寫出來時一律當作有人持有
 if ! mkdir "$LOCK" 2>/dev/null; then
@@ -86,35 +119,7 @@ WORK=
 trap '[ "$HANDED" = 1 ] || { [ -z "$WORK" ] || rm -rf "$WORK"; rm -rf "$LOCK"; }' EXIT
 trap 'exit 1' HUP INT TERM
 
-case $(uname -m) in
-  x86_64)        ARCH=amd64 ;;
-  aarch64|arm64) ARCH=arm64 ;;
-  i386|i686)     ARCH=386 ;;
-  armv6l|armv7l) ARCH=armv6 ;; # 官方只發 armv6 版，armv7 可直接執行
-  *) echo "不支援的架構：$(uname -m)"; exit 1 ;;
-esac
-
-[ -x "$BIN" ] || { echo "找不到 ${BIN}，這支腳本只處理二進位安裝"; exit 1; }
-# 套件管理工具裝的 netbird 若被這支腳本換掉，下次 apt/dnf 更新會互相打架
-OTHER=$(command -v netbird 2>/dev/null || true)
-if [ -e /usr/bin/netbird ] || { [ -n "$OTHER" ] && [ "$OTHER" != "$BIN" ]; }; then
-  echo "看起來是套件管理工具安裝（${OTHER:-/usr/bin/netbird}），請用它更新"
-  exit 1
-fi
-command -v sha256sum >/dev/null 2>&1 || { echo "找不到 sha256sum，無法驗證下載檔"; exit 1; }
-
 WORK=$(mktemp -d /tmp/nbup.XXXXXX)
-
-WANT=${1:-}
-WANT=${WANT#v}
-if [ -z "$WANT" ]; then
-  WANT=$(curl -fsSL https://api.github.com/repos/netbirdio/netbird/releases/latest 2>/dev/null \
-    | grep -Eo '"tag_name": *"v[0-9]+\.[0-9]+\.[0-9]+"' | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
-fi
-[ -n "$WANT" ] || { echo "取不到最新版號"; exit 1; }
-HAVE=$("$BIN" version 2>/dev/null) || HAVE=unknown
-if [ "$WANT" = "$HAVE" ]; then echo "已是 $HAVE"; exit 0; fi
-echo "$HAVE -> $WANT"
 
 BASE="https://github.com/netbirdio/netbird/releases/download/v${WANT}"
 FILE="netbird_${WANT}_linux_${ARCH}.tar.gz"
@@ -132,7 +137,6 @@ tar xzf "$WORK/nb.tgz" -C "$WORK" netbird
 cp -f "$BIN" "$WORK/old"
 if [ "$HAVE" != unknown ]; then cp -f "$BIN" "$BIN.prev.new" && mv -f "$BIN.prev.new" "$BIN.prev"; fi
 
-SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 rm -f "$RC"
 : >>"$LOG"
 START=$(wc -c <"$LOG")
