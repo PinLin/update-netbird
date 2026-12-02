@@ -57,7 +57,7 @@ resolve_link() {
 if [[ -n "$NB_PATH" ]]; then NB_REAL=$(resolve_link "$NB_PATH" 2>/dev/null || true); fi
 if { command -v brew >/dev/null 2>&1 && brew list --formula netbird >/dev/null 2>&1; } \
    || [[ "$NB_REAL" == */Cellar/* ]]; then
-  die "Homebrew-managed netbird, use: brew upgrade netbird"
+  die "Homebrew-managed netbird, use brew upgrade netbird"
 fi
 
 VERSION=${1:-}
@@ -122,11 +122,11 @@ while :; do
   # 背景行程是 root，kill -0 會被拒，改用 ps 判斷存活
   PID=""; { read -r PID_ID PID <"$RC.pid"; } 2>/dev/null || true
   if [[ "${PID_ID:-}" == "$ID" ]]; then
-    ps -p "$PID" >/dev/null 2>&1 || { sleep 1; { read -r RID RCODE <"$RC"; } 2>/dev/null || true; [[ "$RID" == "$ID" ]] && break; die "background install died, see $LOG"; }
+    ps -p "$PID" >/dev/null 2>&1 || { sleep 1; { read -r RID RCODE <"$RC"; } 2>/dev/null || true; [[ "$RID" == "$ID" ]] && break; die "background job died, see $LOG"; }
   elif [[ "$WAITED" -gt 15 ]]; then
-    die "background install did not start, see $LOG"
+    die "background job did not start, see $LOG"
   fi
-  [[ "$WAITED" -le 900 ]] || die "timed out, install may still run, see $LOG"
+  [[ "$WAITED" -le 900 ]] || die "timed out, job may still run, see $LOG"
   sleep 1
 done
 END=$(size "$LOG")

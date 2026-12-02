@@ -177,7 +177,7 @@ while :; do
       echo "error: background job did not start, see $LOG"; rm -rf "$LOCK" "$WORK"; exit 1
     fi
   elif [ -n "$CPID" ] && ! kill -0 "$CPID" 2>/dev/null && [ ! -f "$RC" ]; then
-    echo "error: background job died, state unknown, see $LOG"; exit 1
+    echo "error: background job died, see $LOG"; exit 1
   fi
   WAITED=$((WAITED + 1))
   [ "$WAITED" -le 1200 ] || { echo "error: timed out, job may still run, see $LOG"; exit 1; }

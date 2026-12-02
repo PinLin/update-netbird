@@ -155,7 +155,6 @@ try {
         }
     } else {
         if (-not $AdminUser) { $AdminUser = Find-AdminUser }
-        Write-Host "elevating via $AdminUser"
         & runas.exe "/user:$AdminUser" "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
         if ($LASTEXITCODE -ne 0) {
             throw "runas failed (exit $LASTEXITCODE)"
@@ -170,7 +169,7 @@ try {
     if (Test-Path $log) { Get-Content $log }
     if (-not $finished) {
         # The elevated child may still be running, so leave its log and marker alone.
-        throw "timed out after $ElevationTimeoutMin min, job may still run, see $log"
+        throw "timed out, job may still run, see $log"
     }
     $outcome = (Get-Content $marker -ErrorAction SilentlyContinue | Select-Object -First 1)
     Remove-Item $log, $marker -ErrorAction SilentlyContinue
@@ -199,7 +198,7 @@ try {
 
     $proc = Start-Process -FilePath $dest -ArgumentList '/S' -Wait -PassThru
     if ($proc.ExitCode -ne 0) {
-        throw "installer exit code $($proc.ExitCode)"
+        throw "installer failed (exit $($proc.ExitCode))"
     }
 } finally {
     Remove-Item $dest -Force -ErrorAction SilentlyContinue
