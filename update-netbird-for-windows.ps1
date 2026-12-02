@@ -52,7 +52,7 @@ function Find-AdminUser {
 
     if ($candidates.Count -eq 0) {
         if ($members | Where-Object { $_.Name -ieq $current }) {
-            throw "$current is an admin but this session is not elevated; run from an elevated shell or ssh"
+            throw "run from an elevated shell or ssh"
         }
         throw 'no usable admin account, pass -AdminUser'
     }
@@ -146,7 +146,6 @@ try {
     $useUac = (-not $AdminUser) -and (-not (Test-SshSession)) -and (Test-CurrentUserInAdmins)
 
     if ($useUac) {
-        Write-Host 'elevating (UAC)'
         try {
             Start-Process -FilePath $psExe -Verb RunAs -WindowStyle Hidden `
                           -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
