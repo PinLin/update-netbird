@@ -194,7 +194,7 @@ try {
         $sig.SignerCertificate.Subject -notmatch '(^|,\s*)CN=NetBird GmbH(\s*,|$)') {
         throw "not signed by NetBird GmbH ($($sig.SignerCertificate.Subject))"
     }
-    Write-Host 'verified signature'
+    Write-Host 'signature verified'
 
     $proc = Start-Process -FilePath $dest -ArgumentList '/S' -Wait -PassThru
     if ($proc.ExitCode -ne 0) {

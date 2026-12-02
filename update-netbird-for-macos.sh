@@ -96,7 +96,7 @@ SIG=$(pkgutil --check-signature "$DEST" 2>&1) || die "signature check failed"
 # Only the leaf certificate (entry 1) counts; a Team ID further up the chain proves nothing.
 LEAF=$(grep -E '^[[:space:]]*1\. ' <<<"$SIG" | head -n1 || true)
 grep -Eq "Developer ID Installer: .*\(${EXPECTED_TEAM_ID}\)$" <<<"$LEAF" || die "package not signed by Team ID $EXPECTED_TEAM_ID"
-echo "verified signature"
+echo "signature verified"
 
 # rc 帶本次 id，才不會把 /var/log 裡 root 擁有的舊 rc 當成這次的結果
 ID="$$.$(date +%s)"

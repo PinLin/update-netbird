@@ -16,7 +16,7 @@ Output is the same on all three:
 
 ```
 netbird 0.83.0 -> 0.84.1
-verified sha256            # or: verified signature
+sha256 verified            # or: signature verified
 done: netbird 0.84.1       # exit 0
 ```
 

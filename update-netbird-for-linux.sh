@@ -135,7 +135,7 @@ EXPECT=$(awk -v f="$FILE" '$2 == f { print $1 }' "$WORK/sums.txt")
 [ -n "$EXPECT" ] || { echo "error: no checksum for $FILE"; exit 1; }
 ACTUAL=$(sha256sum "$WORK/nb.tgz" | awk '{ print $1 }')
 [ "$EXPECT" = "$ACTUAL" ] || { echo "error: sha256 mismatch"; exit 1; }
-echo "verified sha256"
+echo "sha256 verified"
 tar xzf "$WORK/nb.tgz" -C "$WORK" netbird
 [ -s "$WORK/netbird" ] || { echo "error: no netbird in archive"; exit 1; }
 
