@@ -2,6 +2,8 @@
 # Usage: update-netbird-for-macos.sh [version]
 # Upgrades NetBird from the official .pkg. Only the installer step runs under sudo.
 set -euo pipefail
+# 非登入的 ssh session 的 PATH 不含 /usr/local/bin，官方 pkg 的 netbird 連結就在那
+PATH="$PATH:/usr/local/bin"
 
 # Developer ID Installer: NetBird GmbH
 EXPECTED_TEAM_ID="TA739QLA7A"
